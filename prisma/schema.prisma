@@ -1,0 +1,556 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum RoleCode {
+  SUPER_ADMIN
+  GLOBAL_EDITOR
+  LOCAL_EDITOR
+  VIEWER
+}
+
+enum Market {
+  INDIA
+  US
+}
+
+enum Currency {
+  INR
+  USD
+}
+
+enum ExchangeCode {
+  NSE
+  BSE
+  NYSE
+  NASDAQ
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum TransactionType {
+  BUY
+  SELL
+}
+
+enum TransactionStatus {
+  POSTED
+  REVERSED
+}
+
+enum CorrectionType {
+  REVERSAL
+  REPLACEMENT
+}
+
+enum CashLedgerEntryType {
+  DEPOSIT
+  WITHDRAWAL
+  BUY_DEBIT
+  SELL_CREDIT
+  REVERSAL_CREDIT
+  REVERSAL_DEBIT
+  BALANCE_ADJUSTMENT
+}
+
+enum FXSource {
+  YAHOO_FINANCE
+  MANUAL
+  SEED
+}
+
+model User {
+  id                String    @id @default(cuid())
+  username          String    @unique
+  email             String?   @unique
+  fullName          String
+  passwordHash      String
+  isActive          Boolean   @default(true)
+  mustResetPassword Boolean   @default(false)
+  notes             String?
+  lastLoginAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  userRoles               UserRole[]
+  userPermissions         UserPermission[]
+  sessions                Session[]
+  wallets                 Wallet[]
+  deposits                Deposit[]               @relation("DepositOwner")
+  createdDeposits         Deposit[]               @relation("DepositActor")
+  withdrawalRequests      WithdrawalRequest[]     @relation("WithdrawalOwner")
+  requestedWithdrawals    WithdrawalRequest[]     @relation("WithdrawalRequester")
+  reviewedWithdrawals     WithdrawalRequest[]     @relation("WithdrawalReviewer")
+  holdings                Holding[]
+  transactions            Transaction[]           @relation("TransactionOwner")
+  createdTransactions     Transaction[]           @relation("TransactionActor")
+  corrections             TransactionCorrection[] @relation("CorrectionOwner")
+  createdCorrections      TransactionCorrection[] @relation("CorrectionActor")
+  cashLedgerEntries       CashLedgerEntry[]       @relation("LedgerOwner")
+  createdLedgerEntries    CashLedgerEntry[]       @relation("LedgerActor")
+  balanceAdjustments      BalanceAdjustment[]     @relation("AdjustmentOwner")
+  createdAdjustments      BalanceAdjustment[]     @relation("AdjustmentActor")
+  auditLogsAsActor        AuditLog[]              @relation("AuditActor")
+  auditLogsAsAffected     AuditLog[]              @relation("AuditAffected")
+  fxRatesCreated          FXRate[]                @relation("FXRateCreator")
+  platformSettingsUpdated PlatformSetting[]       @relation("SettingUpdater")
+  watchlistItemsAdded     WatchlistItem[]         @relation("WatchlistAddedBy")
+  positionComments        PositionComment[]       @relation("PositionCommentAuthor")
+  appliedPositionComments PositionComment[]       @relation("PositionCommentAppliedBy")
+
+  @@index([isActive])
+  @@index([username])
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  code        RoleCode @unique
+  name        String
+  description String
+  isSystem    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String
+  category    String
+  createdAt   DateTime @default(now())
+
+  rolePermissions RolePermission[]
+  userPermissions UserPermission[]
+}
+
+model RolePermission {
+  id           String   @id @default(cuid())
+  roleId       String
+  permissionId String
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+}
+
+model UserRole {
+  id           String   @id @default(cuid())
+  userId       String
+  roleId       String
+  assignedById String?
+  assignedAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+}
+
+model UserPermission {
+  id           String   @id @default(cuid())
+  userId       String
+  permissionId String
+  granted      Boolean  @default(true)
+  assignedById String?
+  assignedAt   DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, permissionId])
+  @@index([userId])
+}
+
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  ipAddress  String?
+  userAgent  String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  lastSeenAt DateTime  @default(now())
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Wallet {
+  id             String   @id @default(cuid())
+  userId         String
+  market         Market
+  currency       Currency
+  cashBalance    Decimal  @default(0) @db.Decimal(18, 4)
+  totalDeposited Decimal  @default(0) @db.Decimal(18, 4)
+  totalWithdrawn Decimal  @default(0) @db.Decimal(18, 4)
+  version        Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  deposits           Deposit[]
+  withdrawalRequests WithdrawalRequest[]
+  holdings           Holding[]
+  transactions       Transaction[]
+  cashLedgerEntries  CashLedgerEntry[]
+  balanceAdjustments BalanceAdjustment[]
+
+  @@unique([userId, currency])
+  @@unique([userId, market])
+  @@index([userId])
+  @@index([currency])
+}
+
+model Deposit {
+  id              String   @id @default(cuid())
+  transactionRef  String   @unique
+  idempotencyKey  String?  @unique
+  walletId        String
+  userId          String
+  createdById     String
+  amount          Decimal  @db.Decimal(18, 4)
+  currency        Currency
+  depositDate     DateTime
+  referenceNumber String?
+  notes           String?
+  createdAt       DateTime @default(now())
+
+  wallet    Wallet @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  user      User   @relation("DepositOwner", fields: [userId], references: [id], onDelete: Restrict)
+  createdBy User   @relation("DepositActor", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([userId, currency])
+  @@index([walletId])
+  @@index([depositDate])
+}
+
+model WithdrawalRequest {
+  id             String           @id @default(cuid())
+  requestRef     String           @unique
+  idempotencyKey String?          @unique
+  walletId       String
+  userId         String
+  requestedById  String
+  amount         Decimal          @db.Decimal(18, 4)
+  currency       Currency
+  reason         String
+  status         WithdrawalStatus @default(PENDING)
+  reviewedById   String?
+  reviewedAt     DateTime?
+  reviewNotes    String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  wallet      Wallet @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  user        User   @relation("WithdrawalOwner", fields: [userId], references: [id], onDelete: Restrict)
+  requestedBy User   @relation("WithdrawalRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  reviewedBy  User?  @relation("WithdrawalReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([userId, status])
+  @@index([status, createdAt])
+  @@index([walletId])
+}
+
+model Exchange {
+  id          String       @id @default(cuid())
+  code        ExchangeCode @unique
+  name        String
+  market      Market
+  currency    Currency
+  yahooSuffix String       @default("")
+  createdAt   DateTime     @default(now())
+
+  stocks Stock[]
+}
+
+model Stock {
+  id         String   @id @default(cuid())
+  symbol     String
+  yahooSymbol String  @unique
+  name       String
+  market     Market
+  currency   Currency
+  exchangeId String
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  exchange     Exchange       @relation(fields: [exchangeId], references: [id], onDelete: Restrict)
+  holdings     Holding[]
+  transactions Transaction[]
+  marketQuote  MarketQuote?
+  watchlist    WatchlistItem?
+
+  @@unique([symbol, exchangeId])
+  @@index([market])
+  @@index([symbol])
+}
+
+model Holding {
+  id               String   @id @default(cuid())
+  userId           String
+  walletId         String
+  stockId          String
+  market           Market
+  currency         Currency
+  quantity         Decimal  @default(0) @db.Decimal(18, 6)
+  averageCostPrice Decimal  @default(0) @db.Decimal(18, 6)
+  totalCostBasis   Decimal  @default(0) @db.Decimal(18, 4)
+  realizedPnl      Decimal  @default(0) @db.Decimal(18, 4)
+  targetPrice      Decimal? @db.Decimal(18, 6)
+  stopLossPrice    Decimal? @db.Decimal(18, 6)
+  rationale        String?
+  updatedAt        DateTime @updatedAt
+
+  user     User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  wallet   Wallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  stock    Stock             @relation(fields: [stockId], references: [id], onDelete: Restrict)
+  comments PositionComment[]
+
+  @@unique([userId, stockId])
+  @@index([userId, market])
+  @@index([stockId])
+}
+
+model Transaction {
+  id                     String            @id @default(cuid())
+  transactionRef         String            @unique
+  idempotencyKey         String?           @unique
+  userId                 String
+  createdById            String
+  walletId               String
+  stockId                String
+  market                 Market
+  currency               Currency
+  type                   TransactionType
+  status                 TransactionStatus @default(POSTED)
+  quantity               Decimal           @db.Decimal(18, 6)
+  pricePerShare          Decimal           @db.Decimal(18, 6)
+  grossAmount            Decimal           @db.Decimal(18, 4)
+  charges                Decimal           @default(0) @db.Decimal(18, 4)
+  netAmount              Decimal           @db.Decimal(18, 4)
+  costBasisUsed          Decimal?          @db.Decimal(18, 4)
+  realizedPnl            Decimal?          @db.Decimal(18, 4)
+  avgCostAfter           Decimal?          @db.Decimal(18, 6)
+  targetPrice            Decimal?          @db.Decimal(18, 6)
+  stopLossPrice          Decimal?          @db.Decimal(18, 6)
+  transactionDate        DateTime
+  notes                  String?
+  reversedByCorrectionId String?
+  createdAt              DateTime          @default(now())
+
+  user                   User                    @relation("TransactionOwner", fields: [userId], references: [id], onDelete: Restrict)
+  createdBy              User                    @relation("TransactionActor", fields: [createdById], references: [id], onDelete: Restrict)
+  wallet                 Wallet                  @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  stock                  Stock                   @relation(fields: [stockId], references: [id], onDelete: Restrict)
+  correctionsAsOriginal  TransactionCorrection[] @relation("OriginalTransaction")
+  correctionsAsReplace   TransactionCorrection[] @relation("ReplacementTransaction")
+
+  @@index([userId, transactionDate])
+  @@index([stockId])
+  @@index([market, status])
+  @@index([createdAt])
+}
+
+model TransactionCorrection {
+  id                       String         @id @default(cuid())
+  correctionRef            String         @unique
+  originalTransactionId    String
+  replacementTransactionId String?
+  userId                   String
+  createdById              String
+  correctionType           CorrectionType
+  reason                   String
+  snapshotBefore           Json
+  snapshotAfter            Json
+  createdAt                DateTime       @default(now())
+
+  originalTransaction    Transaction  @relation("OriginalTransaction", fields: [originalTransactionId], references: [id], onDelete: Restrict)
+  replacementTransaction Transaction? @relation("ReplacementTransaction", fields: [replacementTransactionId], references: [id], onDelete: Restrict)
+  user                   User         @relation("CorrectionOwner", fields: [userId], references: [id], onDelete: Restrict)
+  createdBy              User         @relation("CorrectionActor", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([originalTransactionId])
+  @@index([userId])
+}
+
+model CashLedgerEntry {
+  id            String              @id @default(cuid())
+  entryRef      String              @unique
+  walletId      String
+  userId        String
+  currency      Currency
+  entryType     CashLedgerEntryType
+  amount        Decimal             @db.Decimal(18, 4)
+  balanceBefore Decimal             @db.Decimal(18, 4)
+  balanceAfter  Decimal             @db.Decimal(18, 4)
+  referenceId   String?
+  referenceType String?
+  description   String
+  createdById   String
+  createdAt     DateTime            @default(now())
+
+  wallet    Wallet @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  user      User   @relation("LedgerOwner", fields: [userId], references: [id], onDelete: Restrict)
+  createdBy User   @relation("LedgerActor", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([walletId, createdAt])
+  @@index([userId, currency])
+  @@index([entryType])
+}
+
+model BalanceAdjustment {
+  id             String   @id @default(cuid())
+  adjustmentRef  String   @unique
+  idempotencyKey String?  @unique
+  walletId       String
+  userId         String
+  currency       Currency
+  amount         Decimal  @db.Decimal(18, 4)
+  reason         String
+  createdById    String
+  createdAt      DateTime @default(now())
+
+  wallet    Wallet @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  user      User   @relation("AdjustmentOwner", fields: [userId], references: [id], onDelete: Restrict)
+  createdBy User   @relation("AdjustmentActor", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([userId, currency])
+}
+
+model MarketQuote {
+  id              String    @id @default(cuid())
+  stockId         String    @unique
+  yahooSymbol     String
+  price           Decimal   @db.Decimal(18, 6)
+  previousClose   Decimal?  @db.Decimal(18, 6)
+  currency        Currency
+  source          String    @default("YAHOO_FINANCE")
+  marketTimestamp DateTime?
+  fetchedAt       DateTime  @default(now())
+  isStale         Boolean   @default(false)
+  lastError       String?
+  updatedAt       DateTime  @updatedAt
+
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Restrict)
+
+  @@index([yahooSymbol])
+  @@index([fetchedAt])
+}
+
+model FXRate {
+  id            String   @id @default(cuid())
+  baseCurrency  Currency @default(USD)
+  quoteCurrency Currency @default(INR)
+  rate          Decimal  @db.Decimal(18, 6)
+  source        FXSource @default(YAHOO_FINANCE)
+  isActive      Boolean  @default(true)
+  effectiveAt   DateTime @default(now())
+  createdById   String?
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  createdBy User? @relation("FXRateCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([baseCurrency, quoteCurrency, isActive, effectiveAt])
+}
+
+model PlatformSetting {
+  key         String   @id
+  value       String
+  description String?
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation("SettingUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  actorUserId    String?
+  affectedUserId String?
+  eventType      String
+  entityType     String
+  entityId       String?
+  previousValue  Json?
+  newValue       Json?
+  ipAddress      String?
+  userAgent      String?
+  metadata       Json?
+  createdAt      DateTime @default(now())
+
+  actorUser    User? @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  affectedUser User? @relation("AuditAffected", fields: [affectedUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, createdAt])
+  @@index([affectedUserId, createdAt])
+  @@index([eventType, createdAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  username  String
+  ipAddress String
+  succeeded Boolean
+  createdAt DateTime @default(now())
+
+  @@index([username, createdAt])
+  @@index([ipAddress, createdAt])
+}
+
+model WatchlistItem {
+  id            String   @id @default(cuid())
+  stockId       String   @unique
+  addedById     String
+  targetPrice   Decimal  @db.Decimal(18, 6)
+  stopLossPrice Decimal  @db.Decimal(18, 6)
+  comment       String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  stock   Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
+  addedBy User  @relation("WatchlistAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+}
+
+model PositionComment {
+  id                String    @id @default(cuid())
+  holdingId         String
+  authorId          String
+  comment           String
+  suggestedTarget   Decimal?  @db.Decimal(18, 6)
+  suggestedStopLoss Decimal?  @db.Decimal(18, 6)
+  appliedAt         DateTime?
+  appliedById       String?
+  createdAt         DateTime  @default(now())
+
+  holding   Holding @relation(fields: [holdingId], references: [id], onDelete: Cascade)
+  author    User    @relation("PositionCommentAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  appliedBy User?   @relation("PositionCommentAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
+
+  @@index([holdingId, createdAt])
+}

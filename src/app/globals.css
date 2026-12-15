@@ -1,0 +1,76 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 210 20% 98%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 217 91% 50%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 214 32% 94%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 214 32% 94%;
+    --muted-foreground: 215 16% 42%;
+    --accent: 214 32% 91%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 0 72% 45%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 214 25% 86%;
+    --input: 214 25% 84%;
+    --ring: 217 91% 50%;
+    --radius: 0.45rem;
+    --profit: 152 69% 31%;
+    --profit-foreground: 152 76% 96%;
+    --loss: 0 74% 42%;
+    --loss-foreground: 0 86% 97%;
+    --currency-inr: 28 85% 44%;
+    --currency-usd: 205 85% 42%;
+  }
+
+  .dark {
+    --background: 222 33% 7%;
+    --foreground: 210 25% 94%;
+    --card: 222 28% 10%;
+    --card-foreground: 210 25% 94%;
+    --popover: 222 28% 10%;
+    --popover-foreground: 210 25% 94%;
+    --primary: 212 92% 58%;
+    --primary-foreground: 222 47% 8%;
+    --secondary: 220 23% 15%;
+    --secondary-foreground: 210 25% 92%;
+    --muted: 220 22% 14%;
+    --muted-foreground: 215 16% 62%;
+    --accent: 220 23% 17%;
+    --accent-foreground: 210 25% 94%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 220 20% 18%;
+    --input: 220 20% 20%;
+    --ring: 212 92% 58%;
+    --profit: 151 65% 48%;
+    --profit-foreground: 152 60% 12%;
+    --loss: 0 78% 60%;
+    --loss-foreground: 0 60% 14%;
+    --currency-inr: 34 95% 58%;
+    --currency-usd: 199 92% 58%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased selection:bg-primary/20;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
