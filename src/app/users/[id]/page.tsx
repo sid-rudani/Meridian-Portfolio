@@ -73,7 +73,7 @@ export default function UserPortfolioDetailPage() {
           </CardContent>
         </Card>
       ) : (
-        data && <UserPortfolioView data={data} />
+        data && <UserPortfolioView data={data} onPositionUpdated={loadPortfolio} />
       )}
     </TerminalShell>
   );

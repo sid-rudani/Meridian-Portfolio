@@ -207,3 +207,49 @@ export const platformSettingSchema = z.object({
   value: z.string().trim().max(500),
   description: z.string().trim().max(300).optional(),
 });
+
+export const bulkHistoricalRowSchema = z
+  .object({
+    userId: z.string().min(1),
+    market: z.nativeEnum(Market),
+    exchangeCode: z.nativeEnum(ExchangeCode),
+    symbol: z
+      .string()
+      .trim()
+      .min(1)
+      .max(20)
+      .transform((s) => s.toUpperCase()),
+    stockName: z.string().trim().max(120).optional(),
+    quantity: positiveDecimalString("Quantity", 6),
+    buyPrice: positiveDecimalString("Buy price", 6),
+    buyCharges: nonNegativeDecimalString("Buy charges", 4).default("0"),
+    buyDate: z.string().min(1),
+    sellPrice: positiveDecimalString("Sell price", 6),
+    sellCharges: nonNegativeDecimalString("Sell charges", 4).default("0"),
+    sellDate: z.string().min(1),
+    targetPrice: positiveDecimalString("Target price", 6),
+    stopLossPrice: positiveDecimalString("Stop loss price", 6),
+    notes: z.string().trim().min(3, "Reason / comment is required (min 3 chars)").max(500),
+  })
+  .superRefine((row, ctx) => {
+    const bDate = new Date(row.buyDate);
+    const sDate = new Date(row.sellDate);
+    if (Number.isNaN(bDate.getTime())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["buyDate"], message: "Invalid buy date" });
+    }
+    if (Number.isNaN(sDate.getTime())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["sellDate"], message: "Invalid sell date" });
+    }
+    if (!Number.isNaN(bDate.getTime()) && !Number.isNaN(sDate.getTime()) && sDate < bDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sellDate"],
+        message: "Sell date cannot be earlier than buy date",
+      });
+    }
+  });
+
+export const bulkHistoricalTradesSchema = z.object({
+  settlementMode: z.enum(["WALLET_CASH", "ARCHIVE_NO_CASH"]).default("ARCHIVE_NO_CASH"),
+  rows: z.array(bulkHistoricalRowSchema).min(1, "At least 1 row is required").max(100),
+});

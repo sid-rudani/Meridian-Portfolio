@@ -150,9 +150,11 @@ function MarketSummaryCard({ summary }: { summary: MarketSummaryData }) {
 export function UserPortfolioView({
   data,
   showActions = true,
+  onPositionUpdated,
 }: {
   data: UserPortfolioData;
   showActions?: boolean;
+  onPositionUpdated?: () => Promise<void> | void;
 }) {
   return (
     <div className="space-y-5">
@@ -261,7 +263,11 @@ export function UserPortfolioView({
       {/* Holdings Table */}
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Active Equity Holdings</h3>
-        <HoldingsTable holdings={data.holdings} showOwner={false} />
+        <HoldingsTable
+          holdings={data.holdings}
+          showOwner={false}
+          onPositionUpdated={onPositionUpdated}
+        />
       </div>
     </div>
   );

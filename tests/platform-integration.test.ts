@@ -12,6 +12,8 @@ import {
 } from "@/services/wallets";
 import {
   correctOrReverseTransaction,
+  listTransactions,
+  recordBulkHistoricalSquaredOffTrades,
   recordStockTransaction,
 } from "@/services/transactions";
 import { getUserPortfolio } from "@/services/portfolio";
@@ -676,5 +678,117 @@ describe("Platform Integration: RBAC, Accounting, Market Data, Concurrency & Sec
       TEST_META
     );
     expect(revised.stopLossPrice?.toString()).toBe("1490");
+  });
+
+  it("filters transactions by stockId and supports atomic bulk historical squared-off uploads", async () => {
+    // 1. Filter transactions by stockId
+    const portfolioA = await getUserPortfolio(localA, localA.id);
+    const aapl = portfolioA.holdings.find((h) => h.symbol === "AAPL")!;
+    const aaplTxns = await listTransactions(localA, { stockId: aapl.stockId });
+    expect(aaplTxns.length).toBeGreaterThanOrEqual(2);
+    expect(aaplTxns.every((t) => t.stockId === aapl.stockId)).toBe(true);
+
+    // 2. Bulk upload historical squared-off positions in ARCHIVE_NO_CASH mode (does not touch cash)
+    const walletsBefore = await getUserWallets(localA, localA.id);
+    const inrBefore = walletsBefore.wallets.find((w) => w.currency === Currency.INR)!.cashBalance.toString();
+
+    const archiveRes = await recordBulkHistoricalSquaredOffTrades(
+      localA,
+      {
+        settlementMode: "ARCHIVE_NO_CASH",
+        rows: [
+          {
+            userId: localA.id,
+            market: Market.INDIA,
+            exchangeCode: ExchangeCode.NSE,
+            symbol: "SBIN",
+            quantity: "10",
+            buyPrice: "700",
+            buyCharges: "20",
+            buyDate: "2026-01-10T09:30:00Z",
+            sellPrice: "820",
+            sellCharges: "25",
+            sellDate: "2026-03-15T15:00:00Z",
+            targetPrice: "850",
+            stopLossPrice: "660",
+            notes: "PSU banking swing trade",
+          },
+        ],
+      },
+      TEST_META
+    );
+
+    expect(archiveRes.importedCount).toBe(1);
+    // Buy net = 7020, Sell net = 8175 -> Realized P&L = +1155.00
+    expect(archiveRes.pairs[0].realizedPnl).toBe("1155.00");
+
+    const walletsAfterArchive = await getUserWallets(localA, localA.id);
+    expect(
+      walletsAfterArchive.wallets.find((w) => w.currency === Currency.INR)!.cashBalance.toString()
+    ).toBe(inrBefore);
+
+    // 3. Bulk upload in WALLET_CASH mode updates wallet cash & CashLedgerEntry cleanly
+    const cashRes = await recordBulkHistoricalSquaredOffTrades(
+      localA,
+      {
+        settlementMode: "WALLET_CASH",
+        rows: [
+          {
+            userId: localA.id,
+            market: Market.INDIA,
+            exchangeCode: ExchangeCode.NSE,
+            symbol: "ITC",
+            quantity: "20",
+            buyPrice: "400",
+            buyCharges: "10",
+            buyDate: "2026-02-01T09:30:00Z",
+            sellPrice: "450",
+            sellCharges: "10",
+            sellDate: "2026-04-01T15:00:00Z",
+            targetPrice: "460",
+            stopLossPrice: "380",
+            notes: "FMCG value trade",
+          },
+        ],
+      },
+      TEST_META
+    );
+    // Buy net = 8010, Sell net = 8990 -> Realized P&L = +980.00
+    expect(cashRes.pairs[0].realizedPnl).toBe("980.00");
+
+    const walletsAfterCash = await getUserWallets(localA, localA.id);
+    const inrAfterCash = walletsAfterCash.wallets
+      .find((w) => w.currency === Currency.INR)!
+      .cashBalance.toString();
+    expect(Number(inrAfterCash)).toBe(Number(inrBefore) + 980);
+
+    // 4. Local A cannot bulk-upload into Local B's account (RBAC)
+    await expect(
+      recordBulkHistoricalSquaredOffTrades(
+        localA,
+        {
+          settlementMode: "ARCHIVE_NO_CASH",
+          rows: [
+            {
+              userId: localB.id,
+              market: Market.INDIA,
+              exchangeCode: ExchangeCode.NSE,
+              symbol: "ITC",
+              quantity: "1",
+              buyPrice: "400",
+              buyCharges: "0",
+              buyDate: "2026-02-01T09:30:00Z",
+              sellPrice: "420",
+              sellCharges: "0",
+              sellDate: "2026-03-01T15:00:00Z",
+              targetPrice: "440",
+              stopLossPrice: "380",
+              notes: "Unauthorized cross-user upload",
+            },
+          ],
+        },
+        TEST_META
+      )
+    ).rejects.toThrow(ForbiddenError);
   });
 });

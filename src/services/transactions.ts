@@ -854,6 +854,7 @@ export async function listTransactions(
   actor: AuthUser,
   filters?: {
     userId?: string;
+    stockId?: string;
     market?: Market;
     type?: TransactionType;
     status?: TransactionStatus;
@@ -874,6 +875,7 @@ export async function listTransactions(
   return prisma.transaction.findMany({
     where: {
       ...(targetUserId ? { userId: targetUserId } : {}),
+      ...(filters?.stockId ? { stockId: filters.stockId } : {}),
       ...(filters?.market ? { market: filters.market } : {}),
       ...(filters?.type ? { type: filters.type } : {}),
       ...(filters?.status ? { status: filters.status } : {}),
@@ -902,5 +904,269 @@ export async function listTransactions(
         },
       },
     },
+  });
+}
+
+export interface BulkHistoricalRowInput {
+  userId: string;
+  market: Market;
+  exchangeCode: ExchangeCode;
+  symbol: string;
+  stockName?: string;
+  quantity: string;
+  buyPrice: string;
+  buyCharges: string;
+  buyDate: string;
+  sellPrice: string;
+  sellCharges: string;
+  sellDate: string;
+  targetPrice: string;
+  stopLossPrice: string;
+  notes: string;
+}
+
+export interface BulkHistoricalTradesInput {
+  settlementMode: "WALLET_CASH" | "ARCHIVE_NO_CASH";
+  rows: BulkHistoricalRowInput[];
+}
+
+export async function recordBulkHistoricalSquaredOffTrades(
+  actor: AuthUser,
+  input: BulkHistoricalTradesInput,
+  meta: RequestMeta
+) {
+  if (!input.rows.length) {
+    throw new ValidationError("At least one historical closed trade row is required");
+  }
+
+  for (let i = 0; i < input.rows.length; i++) {
+    assertCanTradeForUser(actor, input.rows[i].userId);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const createdPairs: Array<{
+      rowIndex: number;
+      symbol: string;
+      currency: Currency;
+      buyRef: string;
+      sellRef: string;
+      realizedPnl: string;
+    }> = [];
+
+    for (let i = 0; i < input.rows.length; i++) {
+      const row = input.rows[i];
+      const rowNum = i + 1;
+      const currency = validateMarketExchange(row.market, row.exchangeCode);
+
+      const qty = roundQty(row.quantity);
+      const buyPrice = roundPrice(row.buyPrice);
+      const buyCharges = roundMoney(row.buyCharges ?? "0", 4);
+      const sellPrice = roundPrice(row.sellPrice);
+      const sellCharges = roundMoney(row.sellCharges ?? "0", 4);
+      const targetDec = roundPrice(row.targetPrice);
+      const slDec = roundPrice(row.stopLossPrice);
+
+      if (
+        qty.lte(ZERO) ||
+        buyPrice.lte(ZERO) ||
+        sellPrice.lte(ZERO) ||
+        buyCharges.lt(ZERO) ||
+        sellCharges.lt(ZERO) ||
+        targetDec.lte(ZERO) ||
+        slDec.lte(ZERO)
+      ) {
+        throw new ValidationError(`Row ${rowNum} (${row.symbol}): invalid numeric values`);
+      }
+
+      const bDate = new Date(row.buyDate);
+      const sDate = new Date(row.sellDate);
+      if (Number.isNaN(bDate.getTime()) || Number.isNaN(sDate.getTime()) || sDate < bDate) {
+        throw new ValidationError(
+          `Row ${rowNum} (${row.symbol}): sellDate must be valid and >= buyDate`
+        );
+      }
+
+      const targetUser = await tx.user.findUnique({ where: { id: row.userId } });
+      if (!targetUser || !targetUser.isActive) {
+        throw new NotFoundError(`Row ${rowNum}: target user not found or inactive`);
+      }
+
+      const wallet = await lockWalletForUpdate(tx, row.userId, currency);
+      const stock = await resolveOrCreateStock(tx, {
+        symbol: row.symbol,
+        stockName: row.stockName,
+        market: row.market,
+        exchangeCode: row.exchangeCode,
+      });
+      const holding = await lockOrCreateHolding(tx, {
+        userId: row.userId,
+        walletId: wallet.id,
+        stockId: stock.id,
+        market: row.market,
+        currency,
+      });
+
+      const buyGross = roundMoney(mul(qty, buyPrice), 4);
+      const buyNet = roundMoney(add(buyGross, buyCharges), 4);
+      const buyAvgCost = roundPrice(div(buyNet, qty));
+
+      const sellGross = roundMoney(mul(qty, sellPrice), 4);
+      const sellNet = roundMoney(sub(sellGross, sellCharges), 4);
+      if (sellNet.lt(ZERO)) {
+        throw new ValidationError(
+          `Row ${rowNum} (${row.symbol}): sell charges exceed gross proceeds`
+        );
+      }
+
+      const realizedPnl = roundMoney(sub(sellNet, buyNet), 4);
+      const notePrefix =
+        input.settlementMode === "WALLET_CASH"
+          ? "[Historical Closed]"
+          : "[Historical Archive - No Cash Impact]";
+
+      let cashStart = ZERO;
+      let cashAfterBuy = ZERO;
+      let cashAfterSell = ZERO;
+
+      if (input.settlementMode === "WALLET_CASH") {
+        cashStart = d(wallet.cashBalance);
+        if (buyNet.gt(cashStart)) {
+          throw new InsufficientFundsError(
+            `Row ${rowNum} (${stock.yahooSymbol}): insufficient ${currency} cash (${toStorageStr(
+              cashStart,
+              2
+            )}) to fund historical buy (${toStorageStr(
+              buyNet,
+              2
+            )}). Switch to Historical Archive mode if cash was settled outside the pool.`
+          );
+        }
+        cashAfterBuy = roundMoney(sub(cashStart, buyNet), 4);
+        cashAfterSell = roundMoney(add(cashAfterBuy, sellNet), 4);
+
+        await tx.wallet.update({
+          where: { id: wallet.id },
+          data: { cashBalance: toStorageStr(cashAfterSell), version: { increment: 2 } },
+        });
+      }
+
+      const buyTxn = await tx.transaction.create({
+        data: {
+          transactionRef: generateRef(`BUY-${currency}`),
+          userId: row.userId,
+          createdById: actor.id,
+          walletId: wallet.id,
+          stockId: stock.id,
+          market: row.market,
+          currency,
+          type: TransactionType.BUY,
+          status: TransactionStatus.POSTED,
+          quantity: toStorageStr(qty, 6),
+          pricePerShare: toStorageStr(buyPrice, 6),
+          grossAmount: toStorageStr(buyGross, 4),
+          charges: toStorageStr(buyCharges, 4),
+          netAmount: toStorageStr(buyNet, 4),
+          avgCostAfter: toStorageStr(buyAvgCost, 6),
+          targetPrice: toStorageStr(targetDec, 6),
+          stopLossPrice: toStorageStr(slDec, 6),
+          transactionDate: bDate,
+          notes: `${notePrefix} ${row.notes.trim()}`,
+        },
+      });
+
+      const sellTxn = await tx.transaction.create({
+        data: {
+          transactionRef: generateRef(`SELL-${currency}`),
+          userId: row.userId,
+          createdById: actor.id,
+          walletId: wallet.id,
+          stockId: stock.id,
+          market: row.market,
+          currency,
+          type: TransactionType.SELL,
+          status: TransactionStatus.POSTED,
+          quantity: toStorageStr(qty, 6),
+          pricePerShare: toStorageStr(sellPrice, 6),
+          grossAmount: toStorageStr(sellGross, 4),
+          charges: toStorageStr(sellCharges, 4),
+          netAmount: toStorageStr(sellNet, 4),
+          costBasisUsed: toStorageStr(buyNet, 4),
+          realizedPnl: toStorageStr(realizedPnl, 4),
+          avgCostAfter: toStorageStr(holding.averageCostPrice, 6),
+          transactionDate: sDate,
+          notes: `${notePrefix} ${row.notes.trim()}`,
+        },
+      });
+
+      if (input.settlementMode === "WALLET_CASH") {
+        await tx.cashLedgerEntry.createMany({
+          data: [
+            {
+              entryRef: generateRef("LEDGER"),
+              walletId: wallet.id,
+              userId: row.userId,
+              currency,
+              entryType: CashLedgerEntryType.BUY_DEBIT,
+              amount: toStorageStr(buyNet.negated()),
+              balanceBefore: toStorageStr(cashStart),
+              balanceAfter: toStorageStr(cashAfterBuy),
+              referenceId: buyTxn.id,
+              referenceType: "Transaction",
+              description: `Historical BUY ${toStorageStr(qty, 4)} ${stock.yahooSymbol} (${buyTxn.transactionRef})`,
+              createdById: actor.id,
+            },
+            {
+              entryRef: generateRef("LEDGER"),
+              walletId: wallet.id,
+              userId: row.userId,
+              currency,
+              entryType: CashLedgerEntryType.SELL_CREDIT,
+              amount: toStorageStr(sellNet),
+              balanceBefore: toStorageStr(cashAfterBuy),
+              balanceAfter: toStorageStr(cashAfterSell),
+              referenceId: sellTxn.id,
+              referenceType: "Transaction",
+              description: `Historical SELL ${toStorageStr(qty, 4)} ${stock.yahooSymbol} (${sellTxn.transactionRef})`,
+              createdById: actor.id,
+            },
+          ],
+        });
+      }
+
+      await tx.holding.update({
+        where: { id: holding.id },
+        data: {
+          realizedPnl: toStorageStr(roundMoney(add(holding.realizedPnl, realizedPnl), 4), 4),
+        },
+      });
+
+      createdPairs.push({
+        rowIndex: rowNum,
+        symbol: stock.yahooSymbol,
+        currency,
+        buyRef: buyTxn.transactionRef,
+        sellRef: sellTxn.transactionRef,
+        realizedPnl: toStorageStr(realizedPnl, 2),
+      });
+    }
+
+    await recordAuditLog(tx, {
+      actorUserId: actor.id,
+      eventType: "BULK_HISTORICAL_SQUARED_OFF_IMPORT",
+      entityType: "Transaction",
+      newValue: {
+        settlementMode: input.settlementMode,
+        count: createdPairs.length,
+        pairs: createdPairs,
+      },
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return {
+      importedCount: createdPairs.length,
+      settlementMode: input.settlementMode,
+      pairs: createdPairs,
+    };
   });
 }

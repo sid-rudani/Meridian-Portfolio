@@ -1,7 +1,15 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { AlertTriangle, ArrowUpDown, MessageSquare, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  History,
+  MessageSquare,
+  Search,
+  XCircle,
+} from "lucide-react";
+import { useAuth } from "@/components/auth-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +24,8 @@ import {
 } from "@/components/ui/table";
 import { CurrencyBadge, PnlText } from "@/components/pnl-display";
 import { PositionCommentsDialog } from "@/components/position-comments-dialog";
+import { SquareOffDialog } from "@/components/square-off-dialog";
+import { StockTransactionsDialog } from "@/components/stock-transactions-dialog";
 import { formatDateTimeUi, formatMoneyUi } from "@/lib/format-ui";
 
 export interface HoldingRow {
@@ -60,6 +70,11 @@ export function HoldingsTable({
   defaultMarket?: "ALL" | "INDIA" | "US";
   onPositionUpdated?: () => Promise<void> | void;
 }) {
+  const { user, hasPermission } = useAuth();
+  const canTradeAny = hasPermission("transactions:create_any");
+  const canTradeOwn = hasPermission("transactions:create_own");
+  const canViewAllTxns = hasPermission("transactions:view_all");
+
   const [search, setSearch] = useState("");
   const [marketFilter, setMarketFilter] = useState<"ALL" | "INDIA" | "US">(defaultMarket);
   const [exchangeFilter, setExchangeFilter] = useState("ALL");
@@ -68,6 +83,16 @@ export function HoldingsTable({
   const [sortAsc, setSortAsc] = useState(false);
 
   const [activeHoldingId, setActiveHoldingId] = useState<string | null>(null);
+  const [squareOffHolding, setSquareOffHolding] = useState<HoldingRow | null>(null);
+  const [historyStock, setHistoryStock] = useState<{
+    stockId: string;
+    symbol: string;
+    exchange: string;
+    stockName: string;
+    currency: "INR" | "USD";
+    userId?: string;
+    ownerName?: string;
+  } | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -103,6 +128,18 @@ export function HoldingsTable({
       setSortKey(key);
       setSortAsc(false);
     }
+  }
+
+  function openStockHistory(h: HoldingRow) {
+    setHistoryStock({
+      stockId: h.stockId,
+      symbol: h.symbol,
+      exchange: h.exchange,
+      stockName: h.stockName,
+      currency: h.currency,
+      userId: canViewAllTxns ? h.userId : user?.id,
+      ownerName: canViewAllTxns ? h.ownerName : user?.fullName,
+    });
   }
 
   return (
@@ -208,99 +245,143 @@ export function HoldingsTable({
                     P&amp;L % <ArrowUpDown className="h-3 w-3" />
                   </button>
                 </TableHead>
-                <TableHead className="text-right">Notes / SL</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((h) => (
-                <TableRow key={h.holdingId}>
-                  {showOwner && (
+              {filtered.map((h) => {
+                const canSquareOff =
+                  canTradeAny || (canTradeOwn && user?.id === h.userId);
+                const canViewStockTrades =
+                  canViewAllTxns || user?.id === h.userId;
+
+                return (
+                  <TableRow key={h.holdingId}>
+                    {showOwner && (
+                      <TableCell>
+                        <div className="font-medium">{h.ownerName}</div>
+                        <div className="font-mono text-[10px] text-muted-foreground">
+                          @{h.ownerUsername}
+                        </div>
+                      </TableCell>
+                    )}
                     <TableCell>
-                      <div className="font-medium">{h.ownerName}</div>
-                      <div className="font-mono text-[10px] text-muted-foreground">
-                        @{h.ownerUsername}
+                      <div className="flex items-center gap-1.5">
+                        {canViewStockTrades ? (
+                          <button
+                            type="button"
+                            onClick={() => openStockHistory(h)}
+                            className="font-mono font-semibold text-primary hover:underline"
+                            title="View all Buy & Sell transactions for this stock"
+                          >
+                            {h.symbol}
+                          </button>
+                        ) : (
+                          <span className="font-mono font-semibold">{h.symbol}</span>
+                        )}
+                        <CurrencyBadge currency={h.currency} />
+                      </div>
+                      <div className="max-w-[180px] truncate text-[11px] text-muted-foreground">
+                        {h.stockName}
                       </div>
                     </TableCell>
-                  )}
-                  <TableCell>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-semibold">{h.symbol}</span>
-                      <CurrencyBadge currency={h.currency} />
-                    </div>
-                    <div className="max-w-[180px] truncate text-[11px] text-muted-foreground">
-                      {h.stockName}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      {h.exchange}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">
-                    {Number(h.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 })}
-                  </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">
-                    {formatMoneyUi(h.averageCostPrice, h.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex items-center justify-end gap-1 font-mono tabular-nums">
-                      {h.ltpIsStale && (
-                        <span
-                          title={`Quote status: ${h.ltpSource}. Last sync: ${formatDateTimeUi(
-                            h.ltpTimestamp
-                          )}`}
+                    <TableCell>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {h.exchange}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {Number(h.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 })}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {formatMoneyUi(h.averageCostPrice, h.currency)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center justify-end gap-1 font-mono tabular-nums">
+                        {h.ltpIsStale && (
+                          <span
+                            title={`Quote status: ${h.ltpSource}. Last sync: ${formatDateTimeUi(
+                              h.ltpTimestamp
+                            )}`}
+                          >
+                            <AlertTriangle className="h-3 w-3 text-amber-500" />
+                          </span>
+                        )}
+                        <span>{formatMoneyUi(h.currentLtp, h.currency)}</span>
+                      </div>
+                      <div className="text-[10px] text-muted-foreground">
+                        {h.ltpSource === "NO_YAHOO_QUOTE"
+                          ? "Refresh needed"
+                          : h.ltpIsStale
+                          ? "Stale quote"
+                          : "Yahoo LTP"}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-[11px] tabular-nums">
+                      <div className="text-profit">
+                        T: {h.targetPrice ? formatMoneyUi(h.targetPrice, h.currency) : "—"}
+                      </div>
+                      <div className="text-loss">
+                        SL: {h.stopLossPrice ? formatMoneyUi(h.stopLossPrice, h.currency) : "—"}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {formatMoneyUi(h.investedValue, h.currency)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums font-medium">
+                      {formatMoneyUi(h.currentMarketValue, h.currency)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <PnlText value={h.unrealizedPnl} currency={h.currency} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <PnlText
+                        value={h.unrealizedPnl}
+                        currency={h.currency}
+                        percent={h.unrealizedPnlPercent}
+                        className="text-xs"
+                      />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center gap-1">
+                        {canViewStockTrades && (
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            title="View Buy & Sell Transactions"
+                            onClick={() => openStockHistory(h)}
+                          >
+                            <History className="h-3.5 w-3.5 text-primary" />
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          title="Open Position Comments & SL Revision"
+                          onClick={() => setActiveHoldingId(h.holdingId)}
                         >
-                          <AlertTriangle className="h-3 w-3 text-amber-500" />
-                        </span>
-                      )}
-                      <span>{formatMoneyUi(h.currentLtp, h.currency)}</span>
-                    </div>
-                    <div className="text-[10px] text-muted-foreground">
-                      {h.ltpSource === "NO_YAHOO_QUOTE"
-                        ? "Refresh needed"
-                        : h.ltpIsStale
-                        ? "Stale quote"
-                        : "Yahoo LTP"}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-[11px] tabular-nums">
-                    <div className="text-profit">
-                      T: {h.targetPrice ? formatMoneyUi(h.targetPrice, h.currency) : "—"}
-                    </div>
-                    <div className="text-loss">
-                      SL: {h.stopLossPrice ? formatMoneyUi(h.stopLossPrice, h.currency) : "—"}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">
-                    {formatMoneyUi(h.investedValue, h.currency)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums font-medium">
-                    {formatMoneyUi(h.currentMarketValue, h.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <PnlText value={h.unrealizedPnl} currency={h.currency} />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <PnlText
-                      value={h.unrealizedPnl}
-                      currency={h.currency}
-                      percent={h.unrealizedPnlPercent}
-                      className="text-xs"
-                    />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setActiveHoldingId(h.holdingId)}
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" />
-                      <span>{h.commentCount ?? 0}</span>
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>{h.commentCount ?? 0}</span>
+                        </Button>
+                        {canSquareOff && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            title="Square Off Position"
+                            onClick={() => setSquareOffHolding(h)}
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            <span>Square Off</span>
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -311,6 +392,19 @@ export function HoldingsTable({
         open={Boolean(activeHoldingId)}
         onOpenChange={(o) => !o && setActiveHoldingId(null)}
         onUpdated={onPositionUpdated}
+      />
+
+      <SquareOffDialog
+        holding={squareOffHolding}
+        open={Boolean(squareOffHolding)}
+        onOpenChange={(o) => !o && setSquareOffHolding(null)}
+        onCompleted={onPositionUpdated}
+      />
+
+      <StockTransactionsDialog
+        stock={historyStock}
+        open={Boolean(historyStock)}
+        onOpenChange={(o) => !o && setHistoryStock(null)}
       />
     </div>
   );

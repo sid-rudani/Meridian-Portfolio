@@ -3,11 +3,14 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Decimal from "decimal.js";
-import { Eye, Plus, RefreshCw, RotateCcw, Search } from "lucide-react";
+import { Eye, History, Plus, RefreshCw, RotateCcw, Search, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/components/auth-context";
 import { TerminalShell } from "@/components/terminal-shell";
 import { CurrencyBadge, PnlText } from "@/components/pnl-display";
+import { BulkHistoricalUpload } from "@/components/bulk-historical-upload";
+import { StockTransactionsDialog } from "@/components/stock-transactions-dialog";
+import type { HoldingRow } from "@/components/holdings-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -92,9 +95,26 @@ function TransactionsPageContent() {
   const [transactions, setTransactions] = useState<TxnRecord[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<"LEDGER" | "BULK_HISTORICAL">("LEDGER");
   const [search, setSearch] = useState("");
   const [marketFilter, setMarketFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
+
+  // Sell holdings dropdown state
+  const [sellHoldings, setSellHoldings] = useState<HoldingRow[]>([]);
+  const [loadingSellHoldings, setLoadingSellHoldings] = useState(false);
+  const [selectedSellHoldingId, setSelectedSellHoldingId] = useState("");
+
+  // Stock trade history modal
+  const [historyStock, setHistoryStock] = useState<{
+    stockId: string;
+    symbol: string;
+    exchange: string;
+    stockName: string;
+    currency: "INR" | "USD";
+    userId?: string;
+    ownerName?: string;
+  } | null>(null);
 
   // Trade modal state
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
@@ -160,6 +180,64 @@ function TransactionsPageContent() {
       loadData();
     }
   }, [user, ownerId, initialUserId, loadData]);
+
+  const effectiveOwnerId = canTradeAny ? ownerId || user?.id || "" : user?.id || "";
+
+  const loadSellHoldings = useCallback(async (targetUserId: string) => {
+    if (!targetUserId) return;
+    setLoadingSellHoldings(true);
+    try {
+      const res = await fetch(`/api/portfolios/${targetUserId}`, {
+        cache: "no-store",
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error?.message ?? "Failed to load owner holdings");
+      const list: HoldingRow[] = json.holdings ?? [];
+      setSellHoldings(list);
+      if (list.length > 0) {
+        const first = list[0];
+        setSelectedSellHoldingId(first.holdingId);
+        setMarket(first.market);
+        setExchangeCode(first.exchange as "NSE" | "BSE" | "NYSE" | "NASDAQ");
+        setSymbol(first.symbol);
+        setStockName(first.stockName);
+        setPricePerShare(first.currentLtp);
+      } else {
+        setSelectedSellHoldingId("");
+        setSymbol("");
+        setStockName("");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load holdings");
+      setSellHoldings([]);
+    } finally {
+      setLoadingSellHoldings(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tradeModalOpen && tradeType === "SELL" && effectiveOwnerId) {
+      loadSellHoldings(effectiveOwnerId);
+    }
+  }, [tradeModalOpen, tradeType, effectiveOwnerId, loadSellHoldings]);
+
+  const selectedSellHolding = useMemo(
+    () => sellHoldings.find((h) => h.holdingId === selectedSellHoldingId) ?? null,
+    [sellHoldings, selectedSellHoldingId]
+  );
+
+  function handleSelectSellHolding(holdingId: string) {
+    setSelectedSellHoldingId(holdingId);
+    const found = sellHoldings.find((h) => h.holdingId === holdingId);
+    if (found) {
+      setMarket(found.market);
+      setExchangeCode(found.exchange as "NSE" | "BSE" | "NYSE" | "NASDAQ");
+      setSymbol(found.symbol);
+      setStockName(found.stockName);
+      setPricePerShare(found.currentLtp);
+    }
+  }
 
   // Pre-fill Buy ticket when navigated from Global Watchlist
   useEffect(() => {
@@ -326,17 +404,44 @@ function TransactionsPageContent() {
               variant="outline"
               onClick={() => {
                 setTradeType("SELL");
+                setQuantity("");
+                setPricePerShare("");
+                setCharges("0");
+                setNotes("");
                 setTradeModalOpen(true);
               }}
             >
               <Plus className="h-3.5 w-3.5" /> Record Sell
+            </Button>
+            <Button
+              size="sm"
+              variant={activeTab === "BULK_HISTORICAL" ? "default" : "outline"}
+              onClick={() =>
+                setActiveTab((prev) => (prev === "LEDGER" ? "BULK_HISTORICAL" : "LEDGER"))
+              }
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {activeTab === "BULK_HISTORICAL" ? "Back to Ledger" : "Mass Upload Closed Trades"}
             </Button>
           </div>
         ) : null
       }
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-2">
+        {activeTab === "BULK_HISTORICAL" && user && canTrade ? (
+          <BulkHistoricalUpload
+            currentUserId={user.id}
+            currentUserLabel={`${user.fullName} (@${user.username})`}
+            users={users}
+            canTradeAny={canTradeAny}
+            onImported={async () => {
+              await loadData();
+              setActiveTab("LEDGER");
+            }}
+          />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <Input
@@ -421,7 +526,24 @@ function TransactionsPageContent() {
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-semibold">{t.stock.symbol}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHistoryStock({
+                                stockId: t.stock.id,
+                                symbol: t.stock.symbol,
+                                exchange: t.stock.exchange.code,
+                                stockName: t.stock.name,
+                                currency: t.currency,
+                                userId: t.userId,
+                                ownerName: t.user.fullName,
+                              })
+                            }
+                            className="font-mono font-semibold text-primary hover:underline"
+                            title="View all Buy & Sell transactions for this stock"
+                          >
+                            {t.stock.symbol}
+                          </button>
                           <CurrencyBadge currency={t.currency} />
                         </div>
                         <div className="text-[10px] text-muted-foreground">
@@ -481,6 +603,8 @@ function TransactionsPageContent() {
             </CardContent>
           </Card>
         )}
+          </>
+        )}
       </div>
 
       {/* Record Manual Trade Dialog */}
@@ -521,114 +645,258 @@ function TransactionsPageContent() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label>Market</Label>
-                <Select
-                  value={market}
-                  onChange={(e) => handleMarketChange(e.target.value as "INDIA" | "US")}
-                >
-                  <option value="INDIA">India (INR Wallet)</option>
-                  <option value="US">United States (USD Wallet)</option>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Exchange</Label>
-                <Select
-                  value={exchangeCode}
-                  onChange={(e) =>
-                    setExchangeCode(e.target.value as "NSE" | "BSE" | "NYSE" | "NASDAQ")
-                  }
-                >
-                  {market === "INDIA" ? (
-                    <>
-                      <option value="NSE">NSE (.NS)</option>
-                      <option value="BSE">BSE (.BO)</option>
-                    </>
+            {tradeType === "SELL" ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="sell-holding-select">Select Stock from Holdings *</Label>
+                    {selectedSellHolding && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHistoryStock({
+                            stockId: selectedSellHolding.stockId,
+                            symbol: selectedSellHolding.symbol,
+                            exchange: selectedSellHolding.exchange,
+                            stockName: selectedSellHolding.stockName,
+                            currency: selectedSellHolding.currency,
+                            userId: selectedSellHolding.userId,
+                            ownerName: selectedSellHolding.ownerName,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                      >
+                        <History className="h-3 w-3" /> View Stock Trades
+                      </button>
+                    )}
+                  </div>
+                  {loadingSellHoldings ? (
+                    <div className="rounded-md border border-border p-2.5 text-xs text-muted-foreground">
+                      Loading held positions...
+                    </div>
+                  ) : sellHoldings.length === 0 ? (
+                    <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                      This portfolio currently has no open holdings to sell.
+                    </div>
                   ) : (
-                    <>
-                      <option value="NASDAQ">NASDAQ</option>
-                      <option value="NYSE">NYSE</option>
-                    </>
+                    <Select
+                      id="sell-holding-select"
+                      value={selectedSellHoldingId}
+                      onChange={(e) => handleSelectSellHolding(e.target.value)}
+                      required
+                    >
+                      {sellHoldings.map((h) => (
+                        <option key={h.holdingId} value={h.holdingId}>
+                          {h.symbol} ({h.exchange}) — Held: {Number(h.quantity)} | Avg:{" "}
+                          {formatMoneyUi(h.averageCostPrice, h.currency)} | LTP:{" "}
+                          {formatMoneyUi(h.currentLtp, h.currency)}
+                        </option>
+                      ))}
+                    </Select>
                   )}
-                </Select>
-              </div>
-            </div>
+                </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="tx-symbol">Stock Symbol *</Label>
-                <div className="flex gap-1.5">
-                  <Input
-                    id="tx-symbol"
-                    placeholder={market === "INDIA" ? "e.g. RELIANCE, INFY" : "e.g. AAPL, MSFT"}
-                    value={symbol}
-                    onChange={(e) => setSymbol(e.target.value)}
-                    required
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleFetchYahooQuote}
-                    disabled={fetchingQuote || !symbol.trim()}
-                    title="Fetch live LTP from Yahoo Finance"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${fetchingQuote ? "animate-spin" : ""}`} />
-                    LTP
-                  </Button>
+                {selectedSellHolding && (
+                  <div className="grid grid-cols-3 gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-[11px]">
+                    <div>
+                      <span className="text-muted-foreground">Held Qty:</span>{" "}
+                      <strong className="font-mono">{Number(selectedSellHolding.quantity)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Avg Cost:</span>{" "}
+                      <strong className="font-mono">
+                        {formatMoneyUi(selectedSellHolding.averageCostPrice, selectedSellHolding.currency)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Live LTP:</span>{" "}
+                      <strong className="font-mono">
+                        {formatMoneyUi(selectedSellHolding.currentLtp, selectedSellHolding.currency)}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="tx-qty">Quantity *</Label>
+                      {selectedSellHolding && (
+                        <button
+                          type="button"
+                          onClick={() => setQuantity(selectedSellHolding.quantity)}
+                          className="text-[11px] font-medium text-primary hover:underline"
+                        >
+                          Max ({Number(selectedSellHolding.quantity)})
+                        </button>
+                      )}
+                    </div>
+                    <Input
+                      id="tx-qty"
+                      type="number"
+                      step="any"
+                      min="0.000001"
+                      max={selectedSellHolding?.quantity}
+                      value={quantity}
+                      onChange={(e) => setQuantity(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-price">
+                      Price / Share ({market === "INDIA" ? "INR" : "USD"}) *
+                    </Label>
+                    <div className="flex gap-1">
+                      <Input
+                        id="tx-price"
+                        type="number"
+                        step="any"
+                        min="0.000001"
+                        value={pricePerShare}
+                        onChange={(e) => setPricePerShare(e.target.value)}
+                        required
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleFetchYahooQuote}
+                        disabled={fetchingQuote || !symbol.trim()}
+                        title="Fetch live Yahoo LTP"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${fetchingQuote ? "animate-spin" : ""}`}
+                        />
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-charges">Brokerage &amp; Charges</Label>
+                    <Input
+                      id="tx-charges"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={charges}
+                      onChange={(e) => setCharges(e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="tx-name">Company Name (auto-filled from Yahoo)</Label>
-                <Input
-                  id="tx-name"
-                  placeholder="Optional company full name"
-                  value={stockName}
-                  onChange={(e) => setStockName(e.target.value)}
-                />
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>Market</Label>
+                    <Select
+                      value={market}
+                      onChange={(e) => handleMarketChange(e.target.value as "INDIA" | "US")}
+                    >
+                      <option value="INDIA">India (INR Wallet)</option>
+                      <option value="US">United States (USD Wallet)</option>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Exchange</Label>
+                    <Select
+                      value={exchangeCode}
+                      onChange={(e) =>
+                        setExchangeCode(e.target.value as "NSE" | "BSE" | "NYSE" | "NASDAQ")
+                      }
+                    >
+                      {market === "INDIA" ? (
+                        <>
+                          <option value="NSE">NSE (.NS)</option>
+                          <option value="BSE">BSE (.BO)</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="NASDAQ">NASDAQ</option>
+                          <option value="NYSE">NYSE</option>
+                        </>
+                      )}
+                    </Select>
+                  </div>
+                </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="tx-qty">Quantity *</Label>
-                <Input
-                  id="tx-qty"
-                  type="number"
-                  step="any"
-                  min="0.000001"
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="tx-price">
-                  Price / Share ({market === "INDIA" ? "INR" : "USD"}) *
-                </Label>
-                <Input
-                  id="tx-price"
-                  type="number"
-                  step="any"
-                  min="0.000001"
-                  value={pricePerShare}
-                  onChange={(e) => setPricePerShare(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="tx-charges">Brokerage &amp; Charges</Label>
-                <Input
-                  id="tx-charges"
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={charges}
-                  onChange={(e) => setCharges(e.target.value)}
-                />
-              </div>
-            </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-symbol">Stock Symbol *</Label>
+                    <div className="flex gap-1.5">
+                      <Input
+                        id="tx-symbol"
+                        placeholder={market === "INDIA" ? "e.g. RELIANCE, INFY" : "e.g. AAPL, MSFT"}
+                        value={symbol}
+                        onChange={(e) => setSymbol(e.target.value)}
+                        required
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleFetchYahooQuote}
+                        disabled={fetchingQuote || !symbol.trim()}
+                        title="Fetch live LTP from Yahoo Finance"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${fetchingQuote ? "animate-spin" : ""}`}
+                        />
+                        LTP
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-name">Company Name (auto-filled from Yahoo)</Label>
+                    <Input
+                      id="tx-name"
+                      placeholder="Optional company full name"
+                      value={stockName}
+                      onChange={(e) => setStockName(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-qty">Quantity *</Label>
+                    <Input
+                      id="tx-qty"
+                      type="number"
+                      step="any"
+                      min="0.000001"
+                      value={quantity}
+                      onChange={(e) => setQuantity(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-price">
+                      Price / Share ({market === "INDIA" ? "INR" : "USD"}) *
+                    </Label>
+                    <Input
+                      id="tx-price"
+                      type="number"
+                      step="any"
+                      min="0.000001"
+                      value={pricePerShare}
+                      onChange={(e) => setPricePerShare(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tx-charges">Brokerage &amp; Charges</Label>
+                    <Input
+                      id="tx-charges"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={charges}
+                      onChange={(e) => setCharges(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             {tradeType === "BUY" && (
               <div className="grid grid-cols-2 gap-3">
@@ -716,7 +984,10 @@ function TransactionsPageContent() {
               <Button type="button" variant="outline" onClick={() => setTradeModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingTrade}>
+              <Button
+                type="submit"
+                disabled={submittingTrade || (tradeType === "SELL" && !selectedSellHolding)}
+              >
                 {submittingTrade ? "Posting..." : `Confirm ${tradeType}`}
               </Button>
             </DialogFooter>
@@ -849,6 +1120,11 @@ function TransactionsPageContent() {
           </form>
         </DialogContent>
       </Dialog>
+      <StockTransactionsDialog
+        stock={historyStock}
+        open={Boolean(historyStock)}
+        onOpenChange={(o) => !o && setHistoryStock(null)}
+      />
     </TerminalShell>
   );
 }
