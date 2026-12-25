@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Edit3, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ManualLtpDialog } from "@/components/manual-ltp-dialog";
 import { formatDateTimeUi } from "@/lib/format-ui";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +21,7 @@ export function RefreshPricesButton({
 }) {
   const [loading, setLoading] = useState(false);
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
 
   async function handleRefresh() {
     setLoading(true);
@@ -28,6 +30,7 @@ export function RefreshPricesButton({
       const res = await fetch("/api/market-data/refresh", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ force: true, includeFx }),
       });
       const data = await res.json();
@@ -37,7 +40,7 @@ export function RefreshPricesButton({
 
       if (data.failedCount > 0 && data.refreshedCount === 0) {
         toast.warning(
-          `Yahoo Finance unavailable for ${data.failedCount} symbol(s). Retained previous quotes as stale.`
+          `Market providers unavailable for ${data.failedCount} symbol(s). Use Manual LTP backup if needed.`
         );
         setStatusLabel("Retained stale quotes");
       } else if (data.failedCount > 0) {
@@ -46,7 +49,7 @@ export function RefreshPricesButton({
         );
         setStatusLabel(`${data.refreshedCount} updated, ${data.failedCount} stale`);
       } else {
-        toast.success(`Refreshed ${data.refreshedCount} live quote(s) via Yahoo Finance`);
+        toast.success(`Refreshed ${data.refreshedCount} live quote(s)`);
         setStatusLabel(`Synced ${data.refreshedCount} quotes`);
       }
 
@@ -75,12 +78,28 @@ export function RefreshPricesButton({
         <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
         <span>{loading ? "Fetching LTP..." : "Refresh Prices"}</span>
       </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => setManualOpen(true)}
+        title="Manually enter or override LTP for all tracked stocks"
+      >
+        <Edit3 className="h-3.5 w-3.5" />
+        <span>Manual LTP</span>
+      </Button>
       <div className="hidden text-[11px] text-muted-foreground xl:flex xl:flex-col xl:leading-tight">
         <span>Last LTP: {formatDateTimeUi(lastRefreshedAt)}</span>
         <span className="text-[10px] opacity-80">
-          {statusLabel ?? "Yahoo Finance (delayed/unofficial)"}
+          {statusLabel ?? "TradingView / Yahoo / Manual"}
         </span>
       </div>
+
+      <ManualLtpDialog
+        open={manualOpen}
+        onOpenChange={setManualOpen}
+        onSaved={onRefreshed}
+      />
     </div>
   );
 }

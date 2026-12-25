@@ -17,7 +17,12 @@ import {
   recordStockTransaction,
 } from "@/services/transactions";
 import { getUserPortfolio } from "@/services/portfolio";
-import { refreshMarketQuotes, setMarketDataProvider } from "@/services/market-data";
+import {
+  listTrackedStockQuotes,
+  refreshMarketQuotes,
+  setMarketDataProvider,
+  updateManualMarketQuotes,
+} from "@/services/market-data";
 import { setManualUsdInrRate } from "@/services/fx";
 import {
   addToGlobalWatchlist,
@@ -790,5 +795,30 @@ describe("Platform Integration: RBAC, Accounting, Market Data, Concurrency & Sec
         TEST_META
       )
     ).rejects.toThrow(ForbiddenError);
+  });
+
+  it("supports audited manual LTP backup overrides and blocks Viewer from overriding quotes", async () => {
+    const tracked = await listTrackedStockQuotes(localA);
+    const infy = tracked.find((q) => q.symbol === "INFY")!;
+    expect(infy).toBeDefined();
+
+    // Viewer cannot manually override LTP
+    await expect(
+      updateManualMarketQuotes(viewer, [{ stockId: infy.stockId, price: "1999.00" }], TEST_META)
+    ).rejects.toThrow(ForbiddenError);
+
+    // Super Admin or Editor can post manual LTP backup
+    const res = await updateManualMarketQuotes(
+      localA,
+      [{ stockId: infy.stockId, price: "1925.50" }],
+      TEST_META
+    );
+    expect(res.updatedCount).toBe(1);
+
+    const portfolioA = await getUserPortfolio(localA, localA.id);
+    const infyUpdated = portfolioA.holdings.find((h) => h.symbol === "INFY")!;
+    expect(infyUpdated.currentLtp).toBe("1925.50");
+    expect(infyUpdated.ltpSource).toBe("MANUAL_ENTRY");
+    expect(infyUpdated.ltpIsStale).toBe(false);
   });
 });

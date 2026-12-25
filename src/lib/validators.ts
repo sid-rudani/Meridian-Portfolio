@@ -253,3 +253,15 @@ export const bulkHistoricalTradesSchema = z.object({
   settlementMode: z.enum(["WALLET_CASH", "ARCHIVE_NO_CASH"]).default("ARCHIVE_NO_CASH"),
   rows: z.array(bulkHistoricalRowSchema).min(1, "At least 1 row is required").max(100),
 });
+
+export const manualQuotesSchema = z.object({
+  entries: z
+    .array(
+      z.object({
+        stockId: z.string().min(1),
+        price: positiveDecimalString("LTP price", 6),
+      })
+    )
+    .min(1, "Enter at least one stock price")
+    .max(200),
+});

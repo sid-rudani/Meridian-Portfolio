@@ -1,12 +1,14 @@
 import { ExchangeCode, Market } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { d, roundPrice, toStorageStr, ZERO } from "@/lib/decimal";
 import { recordAuditLog } from "@/lib/audit";
 import { RequestMeta } from "@/lib/auth";
-import { assertPermission, AuthUser, PERMISSIONS } from "@/lib/rbac";
+import { ValidationError } from "@/lib/errors";
+import { assertAnyPermission, assertPermission, AuthUser, PERMISSIONS } from "@/lib/rbac";
 import { MarketDataProvider, QuoteResult, SymbolSearchResult } from "./provider";
-import { YahooFinanceProvider } from "./yahoo-provider";
+import { MultiMarketDataProvider } from "./multi-provider";
 
-let activeProvider: MarketDataProvider = new YahooFinanceProvider();
+let activeProvider: MarketDataProvider = new MultiMarketDataProvider();
 
 /** Allows swapping the market data provider (or injecting a mock in tests) */
 export function setMarketDataProvider(provider: MarketDataProvider): void {
@@ -249,5 +251,127 @@ export async function refreshMarketQuotes(
       fetchedAt: uq.fetchedAt.toISOString(),
       source: uq.source,
     })),
+  };
+}
+
+export async function listTrackedStockQuotes(actor: AuthUser) {
+  assertAnyPermission(actor, [
+    PERMISSIONS.MARKET_REFRESH,
+    PERMISSIONS.PORTFOLIO_VIEW_OWN,
+    PERMISSIONS.PORTFOLIO_VIEW_ALL,
+    PERMISSIONS.WATCHLIST_VIEW,
+  ]);
+  const stocks = await prisma.stock.findMany({
+    where: {
+      OR: [
+        { holdings: { some: { quantity: { gt: 0 } } } },
+        { watchlist: { isNot: null } },
+        { marketQuote: { isNot: null } },
+      ],
+    },
+    orderBy: [{ market: "asc" }, { symbol: "asc" }],
+    include: {
+      exchange: true,
+      marketQuote: true,
+    },
+  });
+
+  return stocks.map((s) => ({
+    stockId: s.id,
+    symbol: s.symbol,
+    yahooSymbol: s.yahooSymbol,
+    name: s.name,
+    market: s.market,
+    currency: s.currency,
+    exchange: s.exchange.code,
+    currentLtp: s.marketQuote ? s.marketQuote.price.toString() : null,
+    source: s.marketQuote?.source ?? null,
+    isStale: s.marketQuote?.isStale ?? true,
+    fetchedAt: s.marketQuote?.fetchedAt ? s.marketQuote.fetchedAt.toISOString() : null,
+  }));
+}
+
+export async function updateManualMarketQuotes(
+  actor: AuthUser,
+  entries: Array<{ stockId: string; price: string }>,
+  meta?: RequestMeta
+) {
+  assertPermission(actor, PERMISSIONS.MARKET_REFRESH);
+
+  if (entries.length === 0) {
+    throw new ValidationError("At least one manual LTP entry is required");
+  }
+
+  const stockIds = Array.from(new Set(entries.map((e) => e.stockId)));
+  const stocks = await prisma.stock.findMany({
+    where: { id: { in: stockIds } },
+    include: { marketQuote: true },
+  });
+  const stockMap = new Map(stocks.map((s) => [s.id, s]));
+
+  const now = new Date();
+  const updatedSummary: Array<{
+    symbol: string;
+    previousPrice: string | null;
+    newPrice: string;
+  }> = [];
+
+  await prisma.$transaction(async (tx) => {
+    for (const entry of entries) {
+      const stock = stockMap.get(entry.stockId);
+      if (!stock) {
+        throw new ValidationError(`Unknown stockId: ${entry.stockId}`);
+      }
+      const priceDec = roundPrice(d(entry.price));
+      if (priceDec.lte(ZERO)) {
+        throw new ValidationError(`LTP for ${stock.symbol} must be greater than zero`);
+      }
+      const priceStr = toStorageStr(priceDec, 6);
+
+      await tx.marketQuote.upsert({
+        where: { stockId: stock.id },
+        create: {
+          stockId: stock.id,
+          yahooSymbol: stock.yahooSymbol,
+          price: priceStr,
+          previousClose: stock.marketQuote?.previousClose ?? null,
+          currency: stock.currency,
+          source: "MANUAL_ENTRY",
+          marketTimestamp: now,
+          fetchedAt: now,
+          isStale: false,
+          lastError: null,
+        },
+        update: {
+          price: priceStr,
+          source: "MANUAL_ENTRY",
+          marketTimestamp: now,
+          fetchedAt: now,
+          isStale: false,
+          lastError: null,
+        },
+      });
+
+      updatedSummary.push({
+        symbol: stock.yahooSymbol,
+        previousPrice: stock.marketQuote ? stock.marketQuote.price.toString() : null,
+        newPrice: priceStr,
+      });
+    }
+
+    await recordAuditLog(tx, {
+      actorUserId: actor.id,
+      eventType: "MARKET_DATA_MANUAL_OVERRIDE",
+      entityType: "MarketQuote",
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+      newValue: { updatedCount: updatedSummary.length, entries: updatedSummary },
+    });
+  });
+
+  return {
+    updatedCount: updatedSummary.length,
+    updatedAt: now.toISOString(),
+    entries: updatedSummary,
   };
 }

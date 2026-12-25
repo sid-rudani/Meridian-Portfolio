@@ -1,7 +1,7 @@
 import { Currency, FXSource, Market, PrismaClient, RoleCode } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { ensureReferenceData } from "./reference-data";
-import { YahooFinanceProvider } from "../src/services/market-data/yahoo-provider";
+import { MultiMarketDataProvider } from "../src/services/market-data/multi-provider";
 
 const prisma = new PrismaClient();
 
@@ -82,19 +82,19 @@ async function main() {
     where: { baseCurrency: Currency.USD, quoteCurrency: Currency.INR, isActive: true },
   });
   if (!existingFx) {
-    const provider = new YahooFinanceProvider();
+    const provider = new MultiMarketDataProvider();
     const liveFx = await provider.fetchUsdInrRate().catch(() => null);
     await prisma.fXRate.create({
       data: {
         baseCurrency: Currency.USD,
         quoteCurrency: Currency.INR,
         rate: liveFx ? liveFx.rate : process.env.DEFAULT_USD_INR_RATE ?? "85.50",
-        source: liveFx ? FXSource.YAHOO_FINANCE : FXSource.MANUAL,
+        source: liveFx?.source === "YAHOO_FINANCE" ? FXSource.YAHOO_FINANCE : FXSource.MANUAL,
         isActive: true,
         effectiveAt: liveFx ? liveFx.timestamp : new Date(),
         createdById: adminId,
         notes: liveFx
-          ? "Initial USD/INR reporting rate synced from Yahoo Finance"
+          ? `Initial USD/INR reporting rate synced from ${liveFx.source}`
           : "Initial default USD/INR reporting rate",
       },
     });

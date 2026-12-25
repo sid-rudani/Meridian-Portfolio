@@ -204,15 +204,6 @@ export function HoldingsTable({
                     Stock <ArrowUpDown className="h-3 w-3" />
                   </button>
                 </TableHead>
-                <TableHead>
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("exchange")}
-                    className="inline-flex items-center gap-1 hover:text-foreground"
-                  >
-                    Exchange <ArrowUpDown className="h-3 w-3" />
-                  </button>
-                </TableHead>
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Avg Cost</TableHead>
                 <TableHead className="text-right">Current LTP</TableHead>
@@ -243,6 +234,15 @@ export function HoldingsTable({
                     className="inline-flex items-center gap-1 hover:text-foreground"
                   >
                     P&amp;L % <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("exchange")}
+                    className="inline-flex items-center gap-1 hover:text-foreground"
+                  >
+                    Exchange <ArrowUpDown className="h-3 w-3" />
                   </button>
                 </TableHead>
                 <TableHead className="text-right">Actions</TableHead>
@@ -285,11 +285,6 @@ export function HoldingsTable({
                         {h.stockName}
                       </div>
                     </TableCell>
-                    <TableCell>
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {h.exchange}
-                      </Badge>
-                    </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">
                       {Number(h.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 })}
                     </TableCell>
@@ -311,7 +306,13 @@ export function HoldingsTable({
                       </div>
                       <div className="text-[10px] text-muted-foreground">
                         {h.ltpSource === "NO_YAHOO_QUOTE"
-                          ? "Refresh needed"
+                          ? "Refresh / Manual"
+                          : h.ltpSource === "MANUAL_ENTRY"
+                          ? "Manual LTP"
+                          : h.ltpSource === "TRADINGVIEW"
+                          ? h.ltpIsStale
+                            ? "Stale (TV)"
+                            : "TradingView LTP"
                           : h.ltpIsStale
                           ? "Stale quote"
                           : "Yahoo LTP"}
@@ -341,6 +342,11 @@ export function HoldingsTable({
                         percent={h.unrealizedPnlPercent}
                         className="text-xs"
                       />
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {h.exchange}
+                      </Badge>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">

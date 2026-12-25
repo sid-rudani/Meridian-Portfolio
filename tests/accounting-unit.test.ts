@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Decimal from "decimal.js";
 import { calculateBuyImpact, calculateSellImpact } from "@/services/transactions";
 import { buildConsolidatedSummary, computeHoldingMetrics } from "@/services/portfolio";
+import { TradingViewProvider } from "@/services/market-data/tradingview-provider";
 import { InsufficientHoldingsError } from "@/lib/errors";
 
 describe("Financial Accounting Engine (Decimal Precision)", () => {
@@ -129,5 +130,36 @@ describe("Financial Accounting Engine (Decimal Precision)", () => {
     expect(consolidated.totalPoolValueInrEquivalent).toBe("305500.00");
     // Realized: 5,000 + 8,500 = 13,500; Unrealized: 10,000 + 25,500 = 35,500; Total P&L = 49,000
     expect(consolidated.totalPnlInrEquivalent).toBe("49000.00");
+  });
+
+  it("parses NSE/BSE/US quotes cleanly in TradingViewProvider", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/india/scan")) {
+        return new Response(
+          JSON.stringify({
+            data: [{ s: "NSE:RELIANCE", d: [1228.8, -6.2, "Reliance Industries", "INR", "NSE"] }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [{ s: "NASDAQ:AAPL", d: [345.67, 2.1, "Apple Inc", "USD", "NASDAQ"] }],
+        }),
+        { status: 200 }
+      );
+    });
+
+    try {
+      const provider = new TradingViewProvider();
+      const { quotes, errors } = await provider.fetchQuotes(["RELIANCE.NS", "AAPL"]);
+      expect(errors.size).toBe(0);
+      expect(quotes.get("RELIANCE.NS")?.price).toBe("1228.800000");
+      expect(quotes.get("RELIANCE.NS")?.source).toBe("TRADINGVIEW");
+      expect(quotes.get("AAPL")?.price).toBe("345.670000");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

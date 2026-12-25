@@ -12,12 +12,12 @@ import {
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { ensureReferenceData } from "./reference-data";
-import { YahooFinanceProvider } from "../src/services/market-data/yahoo-provider";
+import { MultiMarketDataProvider } from "../src/services/market-data/multi-provider";
 
 const prisma = new PrismaClient();
 
 async function syncYahooQuotesForAllStocks() {
-  const provider = new YahooFinanceProvider();
+  const provider = new MultiMarketDataProvider();
   const stocks = await prisma.stock.findMany();
   if (stocks.length === 0) return;
   const { quotes } = await provider.fetchQuotes(stocks.map((s) => s.yahooSymbol));
